@@ -81,6 +81,8 @@ namespace Pulsar {
     }
     public static void Fill(Grid into, Game g, string picture, int wide, Action<SignalCover> drawn = null) {
       into.Children.Clear(); void draw() { var s = new SignalCover(g); into.Children.Clear(); into.Children.Add(s); drawn?.Invoke(s); } if (picture == null) { draw(); return; }
+      // Icons from the console are small, so they sit on a drawn cover instead of being blown up.
+      if (Newer.IsIcon(picture)) { draw(); var art = new Image { Stretch = Stretch.Uniform }; RenderOptions.SetBitmapScalingMode(art, BitmapScalingMode.HighQuality); var on = new Border { Child = art, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false }; into.Children.Add(on); on.Loaded += (o, e) => { double w = into.ActualWidth, h = into.ActualHeight; art.MaxWidth = w * .66; art.MaxHeight = w * .44; on.Margin = new Thickness(0, h * .26, 0, 0); }; Pictures.Into(art, picture, 256, () => into.Children.Remove(on)); return; }
       var i = new Image { Stretch = Stretch.Uniform }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); into.Children.Add(new Rectangle { Fill = Paint.Brush(Paint.Hex("#0A1217")) }); into.Children.Add(i); Pictures.Into(i, picture, wide, () => { if (into.Children.Contains(i)) draw(); });
     }
   }
@@ -89,12 +91,14 @@ namespace Pulsar {
   class GameGrid : Canvas {
     readonly ScrollViewer scroll; readonly Func<Tile> make; readonly Func<Game, string> picture; readonly Dictionary<int, Tile> shown = new Dictionary<int, Tile>(); readonly Stack<Tile> spare = new Stack<Tile>(); List<Game> games = new List<Game>(); int across = 1; double wide, high; const double Gap = 18;
     public int Index { get; private set; }
-    public GameGrid(ScrollViewer scroll, Func<Tile> make, Func<Game, string> picture) { this.scroll = scroll; this.make = make; this.picture = picture; scroll.ScrollChanged += (s, e) => Lay(); RequestBringIntoView += (s, e) => e.Handled = true; SizeChanged += (s, e) => { if (e.WidthChanged) { Clear(); Lay(); } }; }
+    public GameGrid(ScrollViewer scroll, Func<Tile> make, Func<Game, string> picture) { this.scroll = scroll; this.make = make; this.picture = picture; scroll.ScrollChanged += (s, e) => Lay(); RequestBringIntoView += (s, e) => e.Handled = true; scroll.SizeChanged += (s, e) => { if (e.WidthChanged) { Clear(); Lay(); } }; }
+    /// <summary>Always leaves room for the scroll bar. Otherwise the bar changes the width, the width changes the height, and the height hides the bar again, without end.</summary>
+    double Room => scroll.ActualWidth - Margin.Left - Margin.Right - 12;
     public void Set(List<Game> list, int index = 0) { games = list; Index = Math.Max(0, Math.Min(index, list.Count - 1)); Clear(); Lay(); }
     public List<Game> Games => games;
     void Clear() { foreach (var t in shown.Values) { t.Visibility = Visibility.Collapsed; spare.Push(t); } shown.Clear(); }
     void Lay() {
-      if (ActualWidth < 50) return; across = Math.Max(2, (int)((ActualWidth + Gap) / (168 + Gap))); wide = Math.Floor((ActualWidth - Gap * (across - 1)) / across); high = Math.Floor(wide * 1.34) + 54; Height = Math.Max(0, Math.Ceiling(games.Count / (double)across) * (high + Gap));
+      if (Room < 50) return; across = Math.Max(2, (int)((Room + Gap) / (168 + Gap))); wide = Math.Floor((Room - Gap * (across - 1)) / across); high = Math.Floor(wide * 1.34) + 54; Height = Math.Max(0, Math.Ceiling(games.Count / (double)across) * (high + Gap));
       int from = Math.Max(0, (int)((scroll.VerticalOffset - high) / (high + Gap))) * across, to = Math.Min(games.Count, ((int)((scroll.VerticalOffset + Math.Max(scroll.ViewportHeight, 400) + high * .5) / (high + Gap)) + 1) * across);
       foreach (var i in shown.Keys.Where(i => i < from || i >= to).ToList()) { var t = shown[i]; if (t.IsKeyboardFocused) continue; shown.Remove(i); t.Visibility = Visibility.Collapsed; spare.Push(t); }
       for (int i = from; i < to; i++) { if (shown.ContainsKey(i)) continue; Tile t; if (spare.Count > 0) t = spare.Pop(); else { t = make(); Children.Add(t); t.GotKeyboardFocus += (s, e) => { int at = shown.FirstOrDefault(x => x.Value == s).Key; if (!shown.TryGetValue(at, out var me) || me != s) return; Index = at; if (Mouse.LeftButton == MouseButtonState.Released) Bring(at); }; } t.Visibility = Visibility.Visible; t.Width = wide; t.Height = high; SetLeft(t, i % across * (wide + Gap)); SetTop(t, i / across * (high + Gap)); t.TabIndex = i; t.Show(games[i], picture(games[i])); shown[i] = t; }

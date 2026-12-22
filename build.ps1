@@ -2,7 +2,7 @@
 # Needs Visual Studio or its free Build Tools. The finished app needs nothing extra on Windows 10 and 11.
 param([switch]$Test, [switch]$TestOnly)
 $ErrorActionPreference = 'Stop'; $here = $PSScriptRoot; $out = "$here\build"; New-Item -ItemType Directory -Force $out | Out-Null
-$version = '1.0.0'
+$version = (Get-Content "$here\release.json" -Raw | ConvertFrom-Json).version; if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'release.json has no version like 1.0.0.' }
 $csc = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find 'MSBuild\**\Bin\Roslyn\csc.exe' | Select-Object -First 1
 if (-not $csc) { throw 'Visual Studio with the C# compiler was not found.' }
 
@@ -20,7 +20,7 @@ $fw = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $refs = 'mscorlib', 'System', 'System.Core', 'Microsoft.CSharp', 'System.Net.Http', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Web.Extensions', 'System.Security', 'System.Runtime' | ForEach-Object { "/r:$fw\$_.dll" }
 $wpf = @("/r:$fw\System.Xaml.dll", "/r:$fw\System.Xml.dll") + ('PresentationFramework', 'PresentationCore', 'WindowsBase', 'UIAutomationTypes', 'UIAutomationProvider' | ForEach-Object { "/r:$fw\WPF\$_.dll" })
 $common = '/nologo', '/noconfig', '/nostdlib+', '/langversion:latest', '/optimize+', '/deterministic+', '/debug-', "/pathmap:$here=pulsar", '/warn:4', '/warnaserror+', '/nowarn:CS1701,CS1702'
-$core = 'Systems', 'Detect', 'Library', 'Emulation', 'Install', 'Saves', 'Online' | ForEach-Object { "$here\src\$_.cs" }
+$core = 'Systems', 'Detect', 'Newer', 'Library', 'Emulation', 'Install', 'Saves', 'Online', 'Details' | ForEach-Object { "$here\src\$_.cs" }
 
 if (-not $TestOnly) {
   # pulsar.ps is kept in the project, so the Windows SDK is only needed after a change to pulsar.fx.
@@ -34,6 +34,6 @@ if (-not $TestOnly) {
   "Built $out\Pulsar.exe $version ($((Get-Item "$out\Pulsar.exe").Length) bytes)"
 }
 if ($Test -or $TestOnly) {
-  & $csc @common @refs /target:exe "/out:$out\Tests.exe" @core "$here\test\Tests.cs" "$out\AppInfo.cs"; if ($LASTEXITCODE) { throw 'The tests did not build.' }
+  & $csc @common @refs @wpf /target:exe "/out:$out\Tests.exe" @core "$here\test\Tests.cs" "$out\AppInfo.cs"; if ($LASTEXITCODE) { throw 'The tests did not build.' }
   & "$out\Tests.exe"; if ($LASTEXITCODE) { throw 'Tests failed.' }
 }

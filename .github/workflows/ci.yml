@@ -1,0 +1,14 @@
+name: Checks
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Build Pulsar and run its tests
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Test

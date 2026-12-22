@@ -25,6 +25,11 @@ namespace Pulsar {
         case "rpcs3": yield return p("savedata", Path.Combine(i.Dir, @"dev_hdd0\home\00000001\savedata")); yield return p("trophy", Path.Combine(i.Dir, @"dev_hdd0\home\00000001\trophy")); yield return p("savestates", Path.Combine(i.Dir, "savestates")); break;
         case "flycast": yield return new Place { Name = "data", Dir = Path.Combine(i.Dir, "data"), Deep = false, Only = f => Regex.IsMatch(Path.GetFileName(f), @"vmu_save|\.state|nvmem", RegexOptions.IgnoreCase) }; break;
         case "xemu": { var h = Folders.Setting(Path.Combine(u, "xemu.toml"), "hdd_path"); if (!string.IsNullOrEmpty(h) && Path.IsPathRooted(h)) yield return new Place { Name = "hdd", Dir = Path.GetDirectoryName(h), Deep = false, Only = f => string.Equals(f, h, StringComparison.OrdinalIgnoreCase) }; break; }
+        case "cemu": yield return p("save", Path.Combine(Folders.Mlc(i), @"usr\save")); break;
+        case "azahar": yield return new Place { Name = "sdmc", Dir = Path.Combine(u, @"sdmc\Nintendo 3DS"), Only = f => Regex.IsMatch(f.Substring(u.Length), @"\\(data|extdata)\\", RegexOptions.IgnoreCase) }; yield return p("states", Path.Combine(u, "states")); break;
+        case "xenia": yield return new Place { Name = "content", Dir = Path.Combine(u, "content"), Only = f => Regex.IsMatch(f.Substring(u.Length), @"\\(00000001|00010000)\\") }; break; // saves and profiles, not downloads
+        case "vita3k": yield return p("savedata", Path.Combine(Folders.Vita(i), @"ux0\user\00\savedata")); yield return p("trophy", Path.Combine(Folders.Vita(i), @"ux0\user\00\trophy")); break;
+        case "shadps4": yield return new Place { Name = "user", Dir = u, Only = f => f.Substring(u.Length).IndexOf(@"\savedata\", StringComparison.OrdinalIgnoreCase) >= 0 }; break;
         case "mgba": case "melonds": {
           int n = 0; var mine = games.Where(g => g.Console != null && g.Console.Engines.Any(e => Emulators.EngineEmulator(e) == i.id)).GroupBy(g => Path.GetDirectoryName(g.path), StringComparer.OrdinalIgnoreCase);
           foreach (var d in mine.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase)) { var names = new HashSet<string>(d.Select(g => Path.GetFileNameWithoutExtension(g.path)), StringComparer.OrdinalIgnoreCase); yield return new Place { Name = "games" + ++n, Dir = d.Key, Deep = false, Only = f => Beside.IsMatch(Path.GetExtension(f)) && names.Contains(Path.GetFileNameWithoutExtension(f)) }; }
@@ -52,7 +57,7 @@ namespace Pulsar {
     /// <summary>Makes a backup. Gives back null when there's nothing to save. Automatic ones are skipped when nothing changed, and only the newest few are kept.</summary>
     public static Backup Make(Installed i, IEnumerable<Game> games, string dir, bool auto = false, int keep = 10) {
       var all = games.ToList(); var look = Look(i, all); if (look.Count == 0) return null; var before = List(dir).Where(b => b.Emulator == i.id).ToList();
-      if (auto && before.Count > 0 && before[0].Made >= look.Newest) return null; if (auto && look.Size > 4L << 30) return null; // a whole Xbox disk after every game would fill the PC
+      if (auto && before.Count > 0 && before[0].Made.AddMilliseconds(1) > look.Newest) return null; if (auto && look.Size > 4L << 30) return null; // a whole Xbox disk after every game would fill the PC
       try { Directory.CreateDirectory(dir); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { throw new Problem("The save backup didn't work: " + e.Message, e); } string file; var now = DateTime.UtcNow; while (File.Exists(file = Path.Combine(dir, i.id + "-" + now.ToString(Stamp, CultureInfo.InvariantCulture) + (auto ? "-auto" : "") + ".zip"))) now = now.AddMilliseconds(1); string part = file + ".part"; var index = new List<Dictionary<string, string>>();
       try {
         using (var z = new ZipArchive(new FileStream(part, FileMode.Create), ZipArchiveMode.Create)) {

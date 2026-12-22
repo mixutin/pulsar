@@ -8,7 +8,9 @@ using System.Text.RegularExpressions;
 
 namespace Pulsar {
   /// <summary>What a look inside a file says. System is null when it isn't clear.</summary>
-  public class Found { public string System, Title, Serial; public uint? Crc; /* the file inside a zip: its name decides the title */ public string Inner; }
+  public class Found { public string System, Title, Serial; public uint? Crc;
+    /// <summary>The console's own number for the game, and Sony's two letters for what kind of thing it is.</summary>
+    public string Id, Kind; /* encrypted, so no emulator can read it as it is */ public bool Locked; /* an update or extra that belongs to a game */ public bool Extra; /* the file inside a zip: its name decides the title */ public string Inner; }
 
   /// <summary>Reads game files, never writes them. Everything here must survive broken and hostile files.</summary>
   public static class Detect {
@@ -17,15 +19,18 @@ namespace Pulsar {
 
     public static string Ext(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
 
-    public static Found Look(string path) {
+    public static Found Look(string path) => Look(path, false);
+    /// <summary>track: another file says that this is a piece of a disc, whatever its name looks like.</summary>
+    static Found Look(string path, bool track) {
       try {
         string ext = Ext(path);
-        if (ext == "zip") return Zip(path);
+        if (ext == "zip" || ext == "vpk") return Zip(path);
         if (ext == "cue" || ext == "gdi" || ext == "m3u" || ext == "ccd") return Sheet(path, 0);
         using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+          if (ext == "" && !track) { if (f.Length < 24 || !Newer.Xbox(Bytes(f, 0, 4))) return new Found(); } // most files without an ending are something else entirely
           if (ext == "chd") return Chd(f);
           if (ext == "pbp") return Pbp(f);
-          var head = Bytes(f, 0, 0x8000 + 16); var cart = Cart(head, ext, f.Length);
+          var head = Bytes(f, 0, 0x8000 + 16); if (At(head, 0, "XEX2")) return Newer.Xex(f, 0); var newer = ext == "" && !track ? Newer.Package(head) ?? new Found() : Newer.N3ds(f, ext) ?? Newer.WiiU(f, head, ext); if (newer != null) return newer; var cart = Cart(head, ext, f.Length);
           if (cart != null && cart.System == null && ext == "smd") cart.System = "md";
           if (cart != null) return cart;
           return DiscFile(f, head, ext) ?? new Found();
@@ -41,6 +46,7 @@ namespace Pulsar {
       if (h.Length > 0x150 && GbLogo.Select((b, i) => h[0x104 + i] == b).All(x => x)) return new Found { System = (h[0x143] & 0x80) != 0 && ext != "gb" ? "gbc" : (h[0x143] == 0xC0 ? "gbc" : ext == "gbc" ? "gbc" : "gb") };
       if (h.Length > 0xC0 && h[0xB2] == 0x96 && h[3] == 0xEA && (ext == "gba" || ext == "agb" || ext == "bin")) return new Found { System = "gba", Serial = Code(h, 0xAC, 4) };
       if (ext == "nds" || ext == "dsi") return new Found { System = "nds", Serial = Code(h, 0x0C, 4) };
+      if (At(h, 0, "SEGADISC") || At(h, 0, "SEGABOOTDISC")) return null; // a Mega-CD disc says SEGA further on too
       if (At(h, 0x100, "SEGA 32X")) return new Found { System = "s32x", Serial = Sega(h, 0x180) };
       if (At(h, 0x100, "SEGA") || At(h, 0x101, "SEGA")) return new Found { System = ext == "32x" ? "s32x" : "md", Serial = Sega(h, 0x180) };
       if (At(h, 1, "ATARI7800")) return new Found { System = "a7800" };
@@ -63,8 +69,7 @@ namespace Pulsar {
         if (BitConverter.ToUInt32(h, 4) != 0x18 && h.Length > 8) { var d = Bytes(f, 0x8000, 0x20); if (d.Length == 0x20 && (U32(d, 0x1C) == 0xC2339F3D || U32(d, 0x18) == 0x5D1C9EA3)) return new Found { System = U32(d, 0x18) == 0x5D1C9EA3 ? "wii" : "gc", Serial = Code(d, 0, 6) }; }
         return Iso(new CsoDisc(f, h)) ?? new Found { System = "psp" };
       }
-      if (f.Length > 0x10014 && (At(Bytes(f, 0x10000, 20), 0, "MICROSOFT*XBOX*MEDIA") || At(Bytes(f, 0x18310000, 20), 0, "MICROSOFT*XBOX*MEDIA"))) return new Found { System = "xbox" };
-      return Iso(new RawDisc(f));
+      return Newer.XboxDisc(f) ?? Iso(new RawDisc(f));
     }
 
     /// <summary>A CD, DVD or UMD: first the console's own marks, then the files on it.</summary>
@@ -77,7 +82,10 @@ namespace Pulsar {
       var v = d.Sector(16); if (v == null || !At(v, 1, "CD001")) return null;
       string id = Trim(v, 8, 32) ?? ""; var fs = new IsoFiles(d, v);
       var sfo = fs.Read("PSP_GAME/PARAM.SFO", 65536); if (sfo != null) return Sfo(sfo, "psp");
-      sfo = fs.Read("PS3_GAME/PARAM.SFO", 65536); if (sfo != null || fs.Read("PS3_DISC.SFB", 2048) != null) return Sfo(sfo, "ps3");
+      sfo = fs.Read("PS3_GAME/PARAM.SFO", 65536); if (sfo != null || fs.Read("PS3_DISC.SFB", 2048) != null) {
+        // Some copies keep the disc's encryption. The names on it can be read, the program can't.
+        var r = Sfo(sfo, "ps3"); var boot = fs.Read("PS3_GAME/USRDIR/EBOOT.BIN", 16); r.Locked = boot != null && boot.Length == 16 && !At(boot, 0, "SCE\0") && !At(boot, 0, "\x7F" + "ELF"); return r;
+      }
       var cnf = fs.Read("SYSTEM.CNF", 4096);
       if (cnf != null) {
         string t = Latin.GetString(cnf); var m = Regex.Match(t, @"BOOT(2?)\s*=\s*cdrom0?:\\*([^;\r\n]*)", RegexOptions.IgnoreCase);
@@ -139,10 +147,10 @@ namespace Pulsar {
       int keys = BitConverter.ToInt32(b, 8), data = BitConverter.ToInt32(b, 12), n = Math.Min(256, BitConverter.ToInt32(b, 16));
       for (int i = 0; i < n && 36 + i * 16 <= b.Length; i++) {
         int e = 20 + i * 16, k = keys + BitConverter.ToUInt16(b, e), len = BitConverter.ToInt32(b, e + 4), at = data + BitConverter.ToInt32(b, e + 12); if (k < 0 || k >= b.Length || at < 0 || len < 0 || at > b.Length - len) continue;
-        int z = Array.IndexOf(b, (byte)0, k); string key = Latin.GetString(b, k, (z < 0 ? b.Length : z) - k);
+        int z = Array.IndexOf(b, (byte)0, k); string key = Latin.GetString(b, k, (z < 0 ? b.Length : z) - k); if (key.StartsWith("PSP2_")) r.System = "vita"; else if (r.System == "vita" && (key == "SYSTEM_VER" || key == "APP_TYPE")) r.System = "ps4";
         if (key == "TITLE") r.Title = Regex.Replace(Encoding.UTF8.GetString(b, at, len).Split('\0')[0], @"\s+", " ").Trim();
-        if (key == "DISC_ID" || key == "TITLE_ID") { string s = Latin.GetString(b, at, len).Split('\0')[0]; r.Serial = Regex.IsMatch(s, @"\A[A-Z]{4}\d{5}\z") ? s.Substring(0, 4) + "-" + s.Substring(4) : null; }
-        if (key == "CATEGORY" && Latin.GetString(b, at, len).StartsWith("ME")) r.System = "psx";
+        if (key == "DISC_ID" || key == "TITLE_ID") { string s = Latin.GetString(b, at, len).Split('\0')[0]; r.Id = Regex.IsMatch(s, @"\A[A-Z0-9]{9}\z") ? s : null; r.Serial = Regex.IsMatch(s, @"\A[A-Z]{4}\d{5}\z") ? s.Substring(0, 4) + "-" + s.Substring(4) : null; }
+        if (key == "CATEGORY") r.Kind = Latin.GetString(b, at, len).Split('\0')[0]; if (key == "CATEGORY" && Latin.GetString(b, at, len).StartsWith("ME")) r.System = "psx";
       }
       if (r.Title == "") r.Title = null; return r;
     }
@@ -167,7 +175,7 @@ namespace Pulsar {
         else if (ext == "gdi") names = GdiLine.Matches(t).Cast<Match>().Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
         else if (ext == "m3u") names = t.Split('\n').Select(l => l.Trim().Split('|')[0]).Where(l => l != "" && !l.StartsWith("#"));
         else names = new[] { "img", "sub", "bin" }.Select(x => Path.GetFileNameWithoutExtension(path) + "." + x);
-        foreach (var n in names) { if (n.StartsWith(@"\\") || n.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue; var full = Path.GetFullPath(Path.Combine(dir, n)); if (File.Exists(full)) r.Add(full); }
+        string home = Path.GetPathRoot(Path.GetFullPath(path)); foreach (var n in names) { if (n.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue; var full = Path.GetFullPath(Path.Combine(dir, n)); if (full.StartsWith(@"\\") && !string.Equals(Path.GetPathRoot(full), home, StringComparison.OrdinalIgnoreCase)) continue; /* a file must not send Windows to somebody else's server */ if (File.Exists(full)) r.Add(full); }
       } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException) { }
       return r;
     }
@@ -176,12 +184,12 @@ namespace Pulsar {
       foreach (var p in parts.Take(4)) { var r = LookPart(p, depth); if (r.System != null) return r; }
       return new Found();
     }
-    static Found LookPart(string p, int depth) { string e = Ext(p); if (e == "cue" || e == "gdi" || e == "ccd") return depth > 1 ? new Found() : Sheet(p, depth + 1); if (e == "m3u" || e == "zip") return new Found(); return Look(p); }
+    static Found LookPart(string p, int depth) { string e = Ext(p); if (e == "cue" || e == "gdi" || e == "ccd") return depth > 1 ? new Found() : Sheet(p, depth + 1); if (e == "m3u" || e == "zip") return new Found(); return Look(p, true); }
 
     // ---- zips ----
     static Found Zip(string path) {
       using (var z = new ZipArchive(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), ZipArchiveMode.Read, false)) {
-        if (z.Entries.Count > 2000) return new Found();
+        var app = Newer.Vpk(z); if (app != null) return app; if (z.Entries.Count > 2000) return new Found();
         var games = z.Entries.Where(e => { var s = Systems.ByType(Ext(Safe(e.Name))); return s != null && !s.Disc; }).ToList();
         if (games.Count == 0) { // a .bin can still be a Mega Drive or Atari game
           var bins = z.Entries.Where(e => Ext(Safe(e.Name)) == "bin" && e.Length < 16 << 20).ToList(); if (bins.Count != 1) return new Found(); var b = Read(bins[0], 0x8010); var c = Cart(b, "bin", bins[0].Length); return new Found { System = c?.System, Serial = c?.Serial, Inner = bins[0].Name, Crc = b.Length > 16 ? Crc.Of(bins[0], c?.System) : (uint?)null };
